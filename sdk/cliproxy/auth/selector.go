@@ -121,6 +121,7 @@ type modelCooldownError struct {
 	cause          error
 	claudeCooldown bool
 	claudeSignals  map[string]string
+	usageLimit     *usageLimitRefusal
 }
 
 // NewModelCooldownError creates an error representing model-level cooldown.
@@ -158,6 +159,19 @@ func (e *modelCooldownError) IsModelCooldown() bool {
 	return true
 }
 
+func (e *modelCooldownError) withUsageLimit(refusal *usageLimitRefusal) *modelCooldownError {
+	if e != nil {
+		e.usageLimit = refusal
+	}
+	return e
+}
+
+// IsUsageLimitReached reports whether every candidate credential is out of
+// quota until a known reset, so clients should stop instead of retrying.
+func (e *modelCooldownError) IsUsageLimitReached() bool {
+	return e != nil && e.usageLimit != nil
+}
+
 func (e *modelCooldownError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -190,6 +204,17 @@ func (e *modelCooldownError) Error() string {
 		"model":         e.model,
 		"reset_time":    displayDuration.String(),
 		"reset_seconds": resetSeconds,
+	}
+	if e.usageLimit != nil {
+		// Codex CLI ends the turn on a 429 only when error.type is
+		// usage_limit_reached (codex-rs/codex-api/src/api_bridge.rs); any other
+		// 429 is retried after Retry-After.
+		errorBody["type"] = "usage_limit_reached"
+		errorBody["resets_at"] = e.usageLimit.resetAt.Unix()
+		errorBody["retryable"] = false
+		if e.usageLimit.windowMinutes > 0 {
+			errorBody["limit_window_minutes"] = e.usageLimit.windowMinutes
+		}
 	}
 	if e.provider != "" {
 		errorBody["provider"] = e.provider
@@ -411,6 +436,13 @@ func (e *modelCooldownError) resetSeconds() int64 {
 func (e *modelCooldownError) SafeResponseHeaders() http.Header {
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
+	if e != nil && e.usageLimit != nil {
+		// X-Should-Retry is honored by the official OpenAI and
+		// Anthropic SDKs ahead of the status code.
+		headers.Set("X-Should-Retry", "false")
+		e.usageLimit.codexRateLimitHeaders(headers)
+		return headers
+	}
 	headers.Set("Retry-After", strconv.FormatInt(e.resetSeconds(), 10))
 	return headers
 }
@@ -1007,7 +1039,8 @@ func getAvailableAuthsWithPriorityModeForRequest(ctx context.Context, auths []*A
 			claudeCooldown, claudeSignals := claudeCooldownMetadataForAuths(ctx, auths, func(*Auth) string {
 				return model
 			}, now, clientHeaders...)
-			return nil, newModelCooldownErrorForCandidates(model, providerForError, resetIn, nil, claudeCooldown, claudeSignals)
+			usageLimit := usageLimitRefusalFor(auths, func(*Auth) string { return model }, now)
+			return nil, newModelCooldownErrorForCandidates(model, providerForError, resetIn, nil, claudeCooldown, claudeSignals).withUsageLimit(usageLimit)
 		}
 		return nil, newAuthUnavailableError(earliest, now)
 	}
