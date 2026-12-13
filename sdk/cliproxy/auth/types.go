@@ -370,8 +370,10 @@ type QuotaState struct {
 	Signals map[string]string `json:"signals,omitempty"`
 	// cooldownSignals retains rejected quota headers captured when the active
 	// cooldown was recorded so out-of-order completions cannot overwrite them.
-	cooldownSignals   map[string]string
-	cooldownEvaluated bool
+	cooldownSignals         map[string]string
+	cooldownEvaluated       bool
+	UsageLimitResetAt       time.Time `json:"usage_limit_reset_at,omitempty"`
+	UsageLimitWindowMinutes int64     `json:"usage_limit_window_minutes,omitempty"`
 }
 
 // Clone returns an independent copy of the quota state.
