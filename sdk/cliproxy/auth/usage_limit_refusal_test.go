@@ -224,16 +224,19 @@ type usageLimitTestExecutor struct {
 	reset    time.Duration
 	window   int
 	body     string
+
+	modelScoped bool
 }
 
 type usageLimitTestStatusError struct {
-	body       string
-	retryAfter time.Duration
+	body        string
+	retryAfter  time.Duration
+	modelScoped bool
 }
 
 func (e usageLimitTestStatusError) Error() string              { return e.body }
 func (e usageLimitTestStatusError) StatusCode() int            { return http.StatusTooManyRequests }
-func (e usageLimitTestStatusError) IsCredentialScoped() bool   { return true }
+func (e usageLimitTestStatusError) IsCredentialScoped() bool   { return !e.modelScoped }
 func (e usageLimitTestStatusError) RetryAfter() *time.Duration { return &e.retryAfter }
 
 func (e *usageLimitTestExecutor) Identifier() string { return e.provider }
@@ -243,7 +246,7 @@ func (e *usageLimitTestExecutor) refusal() error {
 	if body == "" {
 		body = codexUsageLimitBody(e.window, time.Now().Add(e.reset))
 	}
-	return usageLimitTestStatusError{body: body, retryAfter: e.reset}
+	return usageLimitTestStatusError{body: body, retryAfter: e.reset, modelScoped: e.modelScoped}
 }
 
 func (e *usageLimitTestExecutor) Execute(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
@@ -437,6 +440,54 @@ func TestPinnedRequestKeepsRetryableCooldown(t *testing.T) {
 	}
 }
 
+func TestPinnedUsageLimitClearingLeavesSharedErrorUntouched(t *testing.T) {
+	shared := markContinuityTerminatedError(NewUsageLimitModelCooldownError("gpt-5", "codex", time.Now().Add(3*time.Hour), 300))
+	pinned := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.PinnedAuthMetadataKey: "auth-1"}}
+
+	got := withoutPinnedUsageLimit(shared, pinned)
+
+	if IsUsageLimitReachedError(got) {
+		t.Fatalf("pinned error still reports a usage limit: %v", got)
+	}
+	if _, ok := UsageLimitResponseText(got); ok {
+		t.Fatal("UsageLimitResponseText() reports a usage limit for the pinned error")
+	}
+	headers := SafeResponseHeaders(got)
+	if headers.Get("Retry-After") == "" || headers.Get("X-Should-Retry") != "" {
+		t.Fatalf("pinned headers = %v, want Retry-After and no X-Should-Retry", headers)
+	}
+	if body := cooldownErrorBody(t, got); body["type"] != nil {
+		t.Fatalf("pinned error body type = %v, want none", body["type"])
+	}
+	if !HasTrustedRetryDeadline(got) {
+		t.Fatal("pinned error lost its trusted retry deadline")
+	}
+	var status interface{ StatusCode() int }
+	if !errors.As(got, &status) || status.StatusCode() != http.StatusTooManyRequests {
+		t.Fatalf("pinned error status = %v, want 429", status)
+	}
+	var marker interface{ IsModelCooldown() bool }
+	if !errors.As(got, &marker) || !marker.IsModelCooldown() {
+		t.Fatal("pinned error is no longer a model cooldown")
+	}
+	if !IsContinuityTerminatedError(got) {
+		t.Fatal("pinned error lost the continuity-terminated marker")
+	}
+
+	if !IsUsageLimitReachedError(shared) {
+		t.Fatal("clearing the pinned error flipped the shared error back to retryable")
+	}
+	if headers := SafeResponseHeaders(shared); headers.Get("X-Should-Retry") != "false" || headers.Get("Retry-After") != "" {
+		t.Fatalf("shared headers = %v, want X-Should-Retry false and no Retry-After", headers)
+	}
+	if body := cooldownErrorBody(t, shared); body["type"] != "usage_limit_reached" {
+		t.Fatalf("shared error body type = %v, want usage_limit_reached", body["type"])
+	}
+	if same := withoutPinnedUsageLimit(shared, cliproxyexecutor.Options{}); same != shared {
+		t.Fatal("unpinned call must return the error unchanged")
+	}
+}
+
 func TestUsageLimitSurvivesALaterFailure(t *testing.T) {
 	for name, later := range map[string]*Error{
 		"502":           {HTTPStatus: http.StatusBadGateway, Message: `{"error":{"message":"upstream connect error"}}`},
@@ -498,6 +549,48 @@ func TestUsageLimitMarkSurvivesARestart(t *testing.T) {
 		if _, err := restarted.Execute(ctx, []string{provider}, cliproxyexecutor.Request{Model: requested}, cliproxyexecutor.Options{}); !IsUsageLimitReachedError(err) {
 			t.Fatalf("Execute(%s) after restart error = %v, want the usage limit", requested, err)
 		}
+	}
+}
+
+func TestModelScopedUsageLimitMarkSurvivesARestart(t *testing.T) {
+	withQuotaCooldownEnabled(t)
+	ctx := context.Background()
+	provider := "usage-limit-model-restart-" + uuid.NewString()
+	model := "usage-limit-model-" + uuid.NewString()
+	executor := &usageLimitTestExecutor{provider: provider, reset: 3 * time.Hour, window: 300, modelScoped: true}
+	store := NewFileCooldownStateStore(t.TempDir())
+	id := provider + "-solo"
+	registry.GetGlobalRegistry().RegisterClient(id, provider, []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+
+	manager := NewManager(nil, NewSessionAffinitySelector(&FillFirstSelector{}), nil)
+	manager.SetRetryConfig(1, 0, 0)
+	manager.RegisterExecutor(executor)
+	manager.SetCooldownStateStore(store)
+	if _, err := manager.Register(ctx, &Auth{ID: id, Provider: provider, Status: StatusActive}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	request := cliproxyexecutor.Request{Model: model}
+	if _, err := manager.Execute(ctx, []string{provider}, request, cliproxyexecutor.Options{}); err == nil {
+		t.Fatal("first Execute() error = nil, want the upstream refusal")
+	}
+	if _, err := manager.Execute(ctx, []string{provider}, request, cliproxyexecutor.Options{}); !IsUsageLimitReachedError(err) {
+		t.Fatalf("Execute() error = %v, want a usage limit", err)
+	}
+	manager.MarkResult(ctx, Result{AuthID: id, Provider: provider, Model: model, Error: &Error{HTTPStatus: http.StatusBadGateway, Message: "upstream connect error"}})
+
+	restarted := NewManager(nil, NewSessionAffinitySelector(&FillFirstSelector{}), nil)
+	restarted.SetRetryConfig(1, 0, 0)
+	restarted.RegisterExecutor(executor)
+	restarted.SetCooldownStateStore(store)
+	if _, err := restarted.Register(ctx, &Auth{ID: id, Provider: provider, Status: StatusActive}); err != nil {
+		t.Fatalf("Register() after restart error = %v", err)
+	}
+	if err := restarted.RestoreCooldownStates(ctx); err != nil {
+		t.Fatalf("RestoreCooldownStates() error = %v", err)
+	}
+	if _, err := restarted.Execute(ctx, []string{provider}, request, cliproxyexecutor.Options{}); !IsUsageLimitReachedError(err) {
+		t.Fatalf("Execute() after restart error = %v, want the usage limit", err)
 	}
 }
 
