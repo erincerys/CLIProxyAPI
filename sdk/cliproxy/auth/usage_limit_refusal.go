@@ -173,10 +173,29 @@ func withoutPinnedUsageLimit(err error, opts cliproxyexecutor.Options) error {
 		return err
 	}
 	var cooldown *modelCooldownError
-	if errors.As(err, &cooldown) && cooldown != nil {
-		cooldown.usageLimit = nil
+	if !errors.As(err, &cooldown) || cooldown == nil || cooldown.usageLimit == nil {
+		return err
 	}
-	return err
+	cleared := *cooldown
+	cleared.usageLimit = nil
+	return &clearedUsageLimitCooldown{cause: err, cooldown: &cleared}
+}
+
+type clearedUsageLimitCooldown struct {
+	cause    error
+	cooldown *modelCooldownError
+}
+
+func (e *clearedUsageLimitCooldown) Error() string { return e.cooldown.Error() }
+
+func (e *clearedUsageLimitCooldown) Unwrap() error { return e.cause }
+
+func (e *clearedUsageLimitCooldown) As(target any) bool {
+	if dst, ok := target.(**modelCooldownError); ok {
+		*dst = e.cooldown
+		return true
+	}
+	return false
 }
 
 func codexUsageLimitWindow(err *Error) (int64, bool) {
