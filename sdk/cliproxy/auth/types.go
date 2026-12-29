@@ -372,6 +372,9 @@ type QuotaState struct {
 	// cooldown was recorded so out-of-order completions cannot overwrite them.
 	cooldownSignals   map[string]string
 	cooldownEvaluated bool
+	// cooldownStartedAt is when the latest quota 429 behind the active cooldown
+	// was recorded. Zero means unknown, so only expiry ends the cooldown.
+	cooldownStartedAt time.Time
 }
 
 // Clone returns an independent copy of the quota state.
