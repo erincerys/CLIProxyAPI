@@ -22,6 +22,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// startupReadinessTimeout caps how long startup waits for the initial auth load.
+var startupReadinessTimeout = 30 * time.Second
+
 // Run starts the service and blocks until the context is cancelled or the server stops.
 // It initializes all components including authentication, file watching, HTTP server,
 // and starts processing requests. The method blocks until the context is cancelled.
@@ -173,34 +176,6 @@ func (s *Service) Run(ctx context.Context) error {
 		})
 	}
 
-	if s.hooks.OnBeforeStart != nil {
-		s.hooks.OnBeforeStart(s.currentConfig())
-	}
-
-	s.serverErr = make(chan error, 1)
-	go func() {
-		if errStart := s.server.Start(); errStart != nil {
-			s.serverErr <- errStart
-		} else {
-			s.serverErr <- nil
-		}
-	}()
-
-	time.Sleep(100 * time.Millisecond)
-	if currentCfg := s.currentConfig(); currentCfg != nil {
-		fmt.Printf("API server started successfully on: %s:%d\n", currentCfg.Host, currentCfg.Port)
-	}
-
-	s.configRuntimeMu.Lock()
-	currentCfg := s.currentConfig()
-	s.applyPprofConfig(currentCfg)
-	s.applyDiscoveryConfig(currentCfg)
-	s.configRuntimeMu.Unlock()
-
-	if s.hooks.OnAfterStart != nil {
-		s.hooks.OnAfterStart(s)
-	}
-
 	if !homeEnabled {
 		var watcherWrapper *WatcherWrapper
 		reloadCallback := func(newCfg *config.Config) { s.applyWatcherConfigUpdate(newCfg) }
@@ -232,6 +207,38 @@ func (s *Service) Run(ctx context.Context) error {
 		s.configRuntimeMu.Lock()
 		s.syncPluginModelRuntime(ctx)
 		s.configRuntimeMu.Unlock()
+
+		if errReady := s.waitForStartupReadiness(ctx); errReady != nil {
+			return errReady
+		}
+	}
+
+	if s.hooks.OnBeforeStart != nil {
+		s.hooks.OnBeforeStart(s.currentConfig())
+	}
+
+	s.serverErr = make(chan error, 1)
+	go func() {
+		if errStart := s.server.Start(); errStart != nil {
+			s.serverErr <- errStart
+		} else {
+			s.serverErr <- nil
+		}
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	if currentCfg := s.currentConfig(); currentCfg != nil {
+		fmt.Printf("API server started successfully on: %s:%d\n", currentCfg.Host, currentCfg.Port)
+	}
+
+	s.configRuntimeMu.Lock()
+	currentCfg := s.currentConfig()
+	s.applyPprofConfig(currentCfg)
+	s.applyDiscoveryConfig(currentCfg)
+	s.configRuntimeMu.Unlock()
+
+	if s.hooks.OnAfterStart != nil {
+		s.hooks.OnAfterStart(s)
 	}
 
 	s.startUsageRefresh(ctx)
@@ -247,6 +254,42 @@ func (s *Service) Run(ctx context.Context) error {
 	case errServer := <-s.serverErr:
 		return errServer
 	}
+}
+
+// waitForStartupReadiness holds the listener back until the initial auth load is applied.
+// It returns an error only when ctx is done; a timeout is logged and startup continues.
+func (s *Service) waitForStartupReadiness(ctx context.Context) error {
+	if len(s.enabledAuths()) == 0 {
+		return nil
+	}
+	errReady := s.waitForAuthQueueReady(ctx, startupReadinessTimeout)
+	if errors.Is(errReady, context.Canceled) || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(errReady, context.DeadlineExceeded) {
+		reg := registry.GetGlobalRegistry()
+		unreadyCount := 0
+		for _, auth := range s.enabledAuths() {
+			if len(reg.GetModelsForClient(auth.ID)) == 0 {
+				unreadyCount++
+			}
+		}
+		log.Warnf("startup readiness timed out after %s with %d enabled account(s) not ready; listening anyway", startupReadinessTimeout, unreadyCount)
+	}
+	return nil
+}
+
+func (s *Service) enabledAuths() []*coreauth.Auth {
+	if s.coreManager == nil {
+		return nil
+	}
+	var enabled []*coreauth.Auth
+	for _, a := range s.coreManager.List() {
+		if a != nil && !a.Disabled && a.Status != coreauth.StatusDisabled {
+			enabled = append(enabled, a)
+		}
+	}
+	return enabled
 }
 
 // Shutdown stops background workers and immediately closes the HTTP server.

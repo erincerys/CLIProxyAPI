@@ -68,8 +68,59 @@ func (s *Service) consumeAuthUpdates(ctx context.Context) {
 					break labelDrain
 				}
 			}
-			s.handleAuthUpdates(ctx, updates)
+			s.applyAuthUpdateBatch(ctx, updates)
 		}
+	}
+}
+
+// applyAuthUpdateBatch applies a drained batch, then releases any barriers it carried.
+func (s *Service) applyAuthUpdateBatch(ctx context.Context, updates []watcher.AuthUpdate) {
+	nonBarrierUpdates := make([]watcher.AuthUpdate, 0, len(updates))
+	var barriers []watcher.AuthUpdate
+	for _, update := range updates {
+		if update.Action == watcher.AuthUpdateActionBarrier {
+			barriers = append(barriers, update)
+			continue
+		}
+		nonBarrierUpdates = append(nonBarrierUpdates, update)
+	}
+	if len(nonBarrierUpdates) > 0 {
+		s.handleAuthUpdates(ctx, nonBarrierUpdates)
+	}
+	for _, barrier := range barriers {
+		if barrier.Done != nil {
+			close(barrier.Done)
+		}
+	}
+}
+
+// waitForAuthQueueReady blocks until every auth update queued so far has been applied.
+// It returns ctx.Err() on cancellation and context.DeadlineExceeded after timeout.
+func (s *Service) waitForAuthQueueReady(ctx context.Context, timeout time.Duration) error {
+	if s == nil || s.authUpdates == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	if w := s.currentWatcher(); w == nil || !w.EnqueueBarrier(done) {
+		select {
+		case s.authUpdates <- watcher.AuthUpdate{Action: watcher.AuthUpdateActionBarrier, Done: done}:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return context.DeadlineExceeded
+		}
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return context.DeadlineExceeded
 	}
 }
 
@@ -122,6 +173,9 @@ func (s *Service) handleAuthUpdates(ctx context.Context, updates []watcher.AuthU
 	startedRegs := make([]authRegistrationWait, 0)
 	startedWaitByID := make(map[string]authRegistrationWait)
 	for _, update := range updates {
+		if update.Action == watcher.AuthUpdateActionBarrier {
+			continue
+		}
 		id := authUpdateID(update)
 		if id == "" {
 			filtered = append(filtered, update)
