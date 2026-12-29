@@ -69,10 +69,12 @@ func (q *QuotaState) ClearObservationSignals() bool {
 // omitted so cooldown persistence and restore cannot replace a live snapshot.
 func cooldownFieldsOf(q QuotaState) QuotaState {
 	return QuotaState{
-		Exceeded:      q.Exceeded,
-		Reason:        q.Reason,
-		NextRecoverAt: q.NextRecoverAt,
-		BackoffLevel:  q.BackoffLevel,
+		Exceeded:                q.Exceeded,
+		Reason:                  q.Reason,
+		NextRecoverAt:           q.NextRecoverAt,
+		BackoffLevel:            q.BackoffLevel,
+		UsageLimitResetAt:       q.UsageLimitResetAt,
+		UsageLimitWindowMinutes: q.UsageLimitWindowMinutes,
 	}
 }
 

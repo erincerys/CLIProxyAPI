@@ -374,7 +374,9 @@ type QuotaState struct {
 	cooldownEvaluated bool
 	// cooldownStartedAt is when the latest quota 429 behind the active cooldown
 	// was recorded. Zero means unknown, so only expiry ends the cooldown.
-	cooldownStartedAt time.Time
+	cooldownStartedAt       time.Time
+	UsageLimitResetAt       time.Time `json:"usage_limit_reset_at,omitempty"`
+	UsageLimitWindowMinutes int64     `json:"usage_limit_window_minutes,omitempty"`
 }
 
 // Clone returns an independent copy of the quota state.

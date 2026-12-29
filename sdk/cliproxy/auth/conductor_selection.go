@@ -966,10 +966,12 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 			if resetIn < 0 {
 				resetIn = 0
 			}
-			claudeCooldown, claudeSignals := claudeCooldownMetadataForAuths(ctx, auths, func(candidate *Auth) string {
+			candidateModel := func(candidate *Auth) string {
 				return m.selectionModelForAuth(candidate, routeModel)
-			}, now, clientHeaders...)
-			return nil, newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+			}
+			claudeCooldown, claudeSignals := claudeCooldownMetadataForAuths(ctx, auths, candidateModel, now, clientHeaders...)
+			usageLimit := usageLimitRefusalFor(auths, candidateModel, now)
+			return nil, newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals).withUsageLimit(usageLimit)
 		}
 		if unauthorizedCount == len(auths) && len(auths) > 0 {
 			terminalCause := latestUnauthorizedCandidateError(auths)
@@ -1091,7 +1093,7 @@ func restoreModelCooldownErrorModel(err error, requestedModel string) error {
 		cooldownErr.cause,
 		cooldownErr.claudeCooldown,
 		cooldownErr.claudeSignals,
-	)
+	).withUsageLimit(cooldownErr.usageLimit)
 }
 
 func latestUnauthorizedCandidateError(auths []*Auth) error {
@@ -2610,7 +2612,7 @@ func (m *Manager) SelectAuthExcluding(ctx context.Context, provider, model strin
 	}
 	selected, _, errPick := m.pickNextLegacy(ctx, provider, model, opts, tried)
 	if errPick != nil {
-		return nil, unwrapExecutionBoundaryError(errPick)
+		return nil, withoutPinnedUsageLimit(unwrapExecutionBoundaryError(errPick), opts)
 	}
 	if m.HomeEnabled() {
 		return nil, &Error{Code: "home_unavailable", Message: "legacy auth selection is unavailable while Home is enabled", HTTPStatus: http.StatusServiceUnavailable}
@@ -2640,7 +2642,7 @@ func (m *Manager) SelectAuthByKind(ctx context.Context, provider, model, require
 	selectionCtx := withRequiredAuthKind(ctx, requiredKind)
 	selected, _, errPick := m.pickNextLegacy(selectionCtx, provider, model, opts, nil)
 	if errPick != nil {
-		return nil, unwrapExecutionBoundaryError(errPick)
+		return nil, withoutPinnedUsageLimit(unwrapExecutionBoundaryError(errPick), opts)
 	}
 	if selected == nil {
 		return nil, &Error{Code: "auth_not_found", Message: "selector returned no auth"}
@@ -2666,7 +2668,7 @@ func (m *Manager) SelectAuthWithCredentialPolicy(ctx context.Context, provider, 
 	selectionCtx := withCredentialPolicy(ctx, policy)
 	selected, _, errPick := m.pickNextLegacy(selectionCtx, provider, model, opts, nil)
 	if errPick != nil {
-		return nil, unwrapExecutionBoundaryError(errPick)
+		return nil, withoutPinnedUsageLimit(unwrapExecutionBoundaryError(errPick), opts)
 	}
 	if selected == nil || !credentialPolicyAllows(policy, selected) {
 		return nil, &Error{Code: "auth_not_found", Message: "selector returned no eligible auth"}

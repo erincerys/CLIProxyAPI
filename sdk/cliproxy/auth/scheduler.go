@@ -836,7 +836,14 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 		if allClaude {
 			claudeSignals = earliestClaudeSignals
 		}
-		return newModelCooldownErrorForCandidates(model, "", resetIn, lastCandidateErr, allClaude, claudeSignals)
+		var candidates []*Auth
+		for _, providerKey := range providers {
+			if providerState := s.providers[providerKey]; providerState != nil {
+				candidates = append(candidates, providerState.ensureModelLocked(canonicalModelKey(model), now).candidateAuthsLocked(predicate)...)
+			}
+		}
+		usageLimit := usageLimitRefusalFor(candidates, func(*Auth) string { return model }, now)
+		return newModelCooldownErrorForCandidates(model, "", resetIn, lastCandidateErr, allClaude, claudeSignals).withUsageLimit(usageLimit)
 	}
 	if unauthorizedCount == total {
 		terminalCause := latestAuthErr
@@ -1599,7 +1606,8 @@ func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicat
 			resetIn = 0
 		}
 		claudeCooldown, _, _, claudeSignals := m.claudeCooldownSummaryLocked(provider, model, now, predicate)
-		return newModelCooldownErrorForCandidates(model, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+		usageLimit := usageLimitRefusalFor(m.candidateAuthsLocked(predicate), func(*Auth) string { return model }, now)
+		return newModelCooldownErrorForCandidates(model, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals).withUsageLimit(usageLimit)
 	}
 	if unauthorizedCount == total {
 		terminalCause := authErr
@@ -1764,6 +1772,24 @@ func (m *modelScheduler) claudeCooldownSummaryLocked(fallbackProvider, model str
 		return false, time.Time{}, "", nil
 	}
 	return true, earliest, earliestID, earliestSignals
+}
+
+func (m *modelScheduler) candidateAuthsLocked(predicate func(*scheduledAuth) bool) []*Auth {
+	if m == nil {
+		return nil
+	}
+	auths := make([]*Auth, 0, len(m.entries))
+	for _, entry := range m.entries {
+		if predicate != nil && !predicate(entry) {
+			continue
+		}
+		if entry == nil {
+			auths = append(auths, nil)
+			continue
+		}
+		auths = append(auths, entry.auth)
+	}
+	return auths
 }
 
 // rebuildIndexesLocked reconstructs ready and blocked views from the current entry map.
