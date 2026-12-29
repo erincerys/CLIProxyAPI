@@ -49,5 +49,17 @@ func defaultWatcherFactory(configPath, authDir string, reload func(*config.Confi
 		reloadConfigIfChanged: func() {
 			w.ReloadConfigIfChanged()
 		},
+		enqueueBarrier: func(done chan struct{}) bool {
+			return w.EnqueueBarrier(done)
+		},
 	}, nil
+}
+
+// EnqueueBarrier asks the watcher to emit a marker behind its pending auth updates.
+// It returns false when the watcher cannot deliver one.
+func (w *WatcherWrapper) EnqueueBarrier(done chan struct{}) bool {
+	if w == nil || w.enqueueBarrier == nil {
+		return false
+	}
+	return w.enqueueBarrier(done)
 }
