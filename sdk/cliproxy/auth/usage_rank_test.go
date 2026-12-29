@@ -243,3 +243,21 @@ func TestUsageRankLess(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageRankIgnoresFableWeekly(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	future := strconv.FormatInt(now.Add(4*time.Hour).Unix(), 10)
+	rankFor := func(shortUtilization, fableUtilization, fableStatus string) usageRank {
+		return usageRankFor(&Auth{Provider: "claude", Quota: QuotaState{Signals: map[string]string{
+			"Anthropic-Ratelimit-Unified-5h-Utilization":    shortUtilization,
+			"Anthropic-Ratelimit-Unified-7d_oi-Utilization": fableUtilization,
+			"Anthropic-Ratelimit-Unified-7d_oi-Status":      fableStatus,
+			"Anthropic-Ratelimit-Unified-7d_oi-Reset":       future,
+		}}}, "", now, rescuePolicy{})
+	}
+	a := rankFor("0.6", "1.0", "rejected")
+	b := rankFor("0.2", "0.1", "allowed")
+	if a.exhausted || b.exhausted || !usageRankLess(a, b, "A", "B") {
+		t.Fatalf("Fable weekly affected ranking: A=%+v B=%+v", a, b)
+	}
+}

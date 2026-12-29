@@ -48,6 +48,56 @@ func TestClaudeUsageRefresh(t *testing.T) {
 	}
 }
 
+func TestClaudeUsageRefreshFableLimit(t *testing.T) {
+	const resetsAt = "2030-10-11T23:59:59.572809+00:00"
+	reset, errParse := time.Parse(time.RFC3339Nano, resetsAt)
+	if errParse != nil {
+		t.Fatal(errParse)
+	}
+	entry := func(kind, model string, percent int, active bool) string {
+		return fmt.Sprintf(`{"kind":%q,"is_active":%t,"percent":%d,"resets_at":%q,"scope":{"model":{"display_name":%q}}}`, kind, active, percent, resetsAt, model)
+	}
+	fable := func(utilization, status string) map[string]string {
+		return map[string]string{"7d_oi-Utilization": utilization, "7d_oi-Reset": fmt.Sprint(reset.Unix()), "7d_oi-Status": status}
+	}
+	for _, tt := range []struct {
+		name string
+		body string
+		want map[string]string
+	}{
+		{"Fable", `{"limits":[` + entry("weekly_scoped", "Fable", 42, false) + `]}`, fable("0.42", "allowed")},
+		{"Fable 5 rejected", `{"limits":[` + entry("weekly_scoped", "Fable 5", 100, false) + `]}`, fable("1", "rejected")},
+		{"active preferred", `{"limits":[` + entry("weekly_scoped", "Fable", 10, false) + `,` + entry("weekly_scoped", "Fable", 70, true) + `]}`, fable("0.7", "allowed")},
+		{"unrelated ignored", `{"limits":[` + entry("weekly_scoped", "Sonnet", 10, true) + `,` + entry("weekly_all", "Fable", 70, true) + `]}`, nil},
+		{"malformed element skipped", `{"five_hour":{"utilization":10},"seven_day":{"utilization":20},"limits":["bad",{"percent":"nope"},` + entry("weekly_scoped", "Fable", 42, false) + `]}`, map[string]string{
+			"5h-Utilization": "0.1", "5h-Status": "allowed",
+			"7d-Utilization": "0.2", "7d-Status": "allowed",
+			"7d_oi-Utilization": "0.42", "7d_oi-Reset": fmt.Sprint(reset.Unix()), "7d_oi-Status": "allowed",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, tt.body)
+			}))
+			defer server.Close()
+			e := NewClaudeExecutor(nil)
+			e.usageBaseURL = server.URL
+			headers, status, errFetch := e.FetchUsageHeaders(context.Background(), &cliproxyauth.Auth{})
+			if errFetch != nil || status != http.StatusOK {
+				t.Fatalf("fetch status=%d err=%v", status, errFetch)
+			}
+			if len(headers) != len(tt.want) {
+				t.Fatalf("unexpected headers: %v", headers)
+			}
+			for suffix, value := range tt.want {
+				if got := headers.Get("Anthropic-Ratelimit-Unified-" + suffix); got != value {
+					t.Errorf("%s = %q, want %q", suffix, got, value)
+				}
+			}
+		})
+	}
+}
+
 func TestCodexUsageRefresh(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/backend-api/wham/usage" || r.Header.Get("Authorization") != "Bearer test-codex-secret" || r.Header.Get("ChatGPT-Account-Id") != "account-123" || r.Header.Get("Accept") != "application/json" {
