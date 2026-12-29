@@ -40,6 +40,11 @@ type CooldownStateRecord struct {
 	CooldownSignals map[string]string `json:"cooldown_signals,omitempty"`
 	// IndependentCooldownSignals persists CooldownSignals for IndependentState.
 	IndependentCooldownSignals map[string]string `json:"independent_cooldown_signals,omitempty"`
+	// CooldownStartedAt persists when the latest quota 429 behind this cooldown was
+	// recorded, so a later usage reading can still end it early after a restart.
+	CooldownStartedAt time.Time `json:"cooldown_started_at,omitempty"`
+	// IndependentCooldownStartedAt persists CooldownStartedAt for IndependentState.
+	IndependentCooldownStartedAt time.Time `json:"independent_cooldown_started_at,omitempty"`
 	// ForceCooldownUntil persists the exact outer ErrorCodeForceCooldown deadline
 	// (credQuotaForceUntil for wrapped model records, model/auth forceCooldownUntil otherwise),
 	// preventing longer ordinary extensions or sibling shadows from inflating it on restore.

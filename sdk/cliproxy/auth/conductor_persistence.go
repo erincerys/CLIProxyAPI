@@ -329,6 +329,9 @@ func mergeRuntimeCooldownSaveDelta(target, before, after *Auth, preserveConcurre
 	if !maps.Equal(after.Quota.cooldownSignals, before.Quota.cooldownSignals) && (!preserveConcurrent || maps.Equal(target.Quota.cooldownSignals, before.Quota.cooldownSignals)) {
 		target.Quota.cooldownSignals = maps.Clone(after.Quota.cooldownSignals)
 	}
+	if !after.Quota.cooldownStartedAt.Equal(before.Quota.cooldownStartedAt) && (!preserveConcurrent || target.Quota.cooldownStartedAt.Equal(before.Quota.cooldownStartedAt)) {
+		target.Quota.cooldownStartedAt = after.Quota.cooldownStartedAt
+	}
 	if after.Quota.cooldownEvaluated != before.Quota.cooldownEvaluated && (!preserveConcurrent || target.Quota.cooldownEvaluated == before.Quota.cooldownEvaluated) {
 		target.Quota.cooldownEvaluated = after.Quota.cooldownEvaluated
 	}
