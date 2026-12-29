@@ -523,6 +523,21 @@ func (w *Watcher) dispatchAuthUpdates(updates []AuthUpdate) {
 	w.dispatchMu.Unlock()
 }
 
+// EnqueueBarrier queues a marker that is emitted after all currently pending updates.
+// It returns false when the barrier cannot be delivered.
+func (w *Watcher) EnqueueBarrier(done chan struct{}) bool {
+	if w == nil || done == nil || w.stopped.Load() || w.getAuthQueue() == nil {
+		return false
+	}
+	w.dispatchMu.Lock()
+	defer w.dispatchMu.Unlock()
+	w.pendingBarriers = append(w.pendingBarriers, done)
+	if w.dispatchCond != nil {
+		w.dispatchCond.Signal()
+	}
+	return true
+}
+
 func (w *Watcher) authUpdateKey(update AuthUpdate, ts int64) string {
 	if update.ID != "" {
 		return update.ID
@@ -557,7 +572,7 @@ func (w *Watcher) dispatchLoop(ctx context.Context) {
 func (w *Watcher) nextPendingBatch(ctx context.Context) ([]AuthUpdate, bool) {
 	w.dispatchMu.Lock()
 	defer w.dispatchMu.Unlock()
-	for len(w.pendingOrder) == 0 {
+	for len(w.pendingOrder) == 0 && len(w.pendingBarriers) == 0 {
 		if ctx.Err() != nil {
 			return nil, false
 		}
@@ -566,12 +581,17 @@ func (w *Watcher) nextPendingBatch(ctx context.Context) ([]AuthUpdate, bool) {
 			return nil, false
 		}
 	}
-	batch := make([]AuthUpdate, 0, len(w.pendingOrder))
+	batch := make([]AuthUpdate, 0, len(w.pendingOrder)+len(w.pendingBarriers))
 	for _, key := range w.pendingOrder {
 		batch = append(batch, w.pendingUpdates[key])
 		delete(w.pendingUpdates, key)
 	}
 	w.pendingOrder = w.pendingOrder[:0]
+	// Barriers go last so they are delivered only after every update pending ahead of them.
+	for _, done := range w.pendingBarriers {
+		batch = append(batch, AuthUpdate{Action: AuthUpdateActionBarrier, Done: done})
+	}
+	w.pendingBarriers = nil
 	return batch, true
 }
 
@@ -589,6 +609,7 @@ func (w *Watcher) stopDispatch() {
 	w.dispatchMu.Lock()
 	w.pendingOrder = nil
 	w.pendingUpdates = nil
+	w.pendingBarriers = nil
 	if w.dispatchCond != nil {
 		w.dispatchCond.Broadcast()
 	}

@@ -115,6 +115,7 @@ type WatcherWrapper struct {
 	rereadDiscardedFileSnapshot  func(auth *coreauth.Auth)
 	setPluginAuthParser          func(parser PluginAuthParser)
 	reloadConfigIfChanged        func()
+	enqueueBarrier               func(done chan struct{}) bool
 }
 
 // Start proxies to the underlying watcher Start implementation.
