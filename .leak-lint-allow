@@ -6,3 +6,7 @@ internal/watcher/diff/config_diff_test.go:socks5RedactsUserinfoAndPath
 internal/discovery/zeroconf_review_test.go:ips := \[\]net\.IP\{nil, \{1, 2\}
 # Upstream test fixture: management client base-URL normalisation of an example LAN host.
 internal/tui/client_test.go:(input|expected)URL: +"http://[0-9.]+:8317"
+# Upstream test fixture: Claude cache token count in JSON stream fixture matches a port pattern.
+internal/runtime/executor/claude_executor_stream_truncation_test.go:"(cache_(creation|read)_input|ephemeral_1h_input)_tokens":[0-9]+
+# Upstream test fixture: Claude cache token count in JSON stream fixture matches a port pattern.
+internal/runtime/executor/helps/usage_helpers_test.go:"(cache_(creation|read)_input|ephemeral_1h_input)_tokens":[0-9]+
