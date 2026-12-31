@@ -68,6 +68,7 @@ type Watcher struct {
 	dispatchCond               *sync.Cond
 	pendingUpdates             map[string]AuthUpdate
 	pendingOrder               []string
+	pendingBarriers            []chan struct{} // Guarded by dispatchMu.
 	dispatchCancel             context.CancelFunc
 	storePersister             storePersister
 	pluginAuthParser           synthesizer.PluginAuthParser
@@ -82,6 +83,8 @@ const (
 	AuthUpdateActionAdd    AuthUpdateAction = "add"
 	AuthUpdateActionModify AuthUpdateAction = "modify"
 	AuthUpdateActionDelete AuthUpdateAction = "delete"
+	// AuthUpdateActionBarrier marks a queue position; Done is closed once all earlier updates are applied.
+	AuthUpdateActionBarrier AuthUpdateAction = "barrier"
 )
 
 // AuthUpdate describes an incremental change to auth configuration.
@@ -89,8 +92,9 @@ type AuthUpdate struct {
 	Action      AuthUpdateAction
 	ID          string
 	Auth        *coreauth.Auth
-	revision    uint64 // Watcher-local ordering, independent of runtime auth generations.
-	fileRemoval bool   // The source file was removed, not just an ID from its content.
+	Done        chan struct{} // Set only for AuthUpdateActionBarrier.
+	revision    uint64        // Watcher-local ordering, independent of runtime auth generations.
+	fileRemoval bool          // The source file was removed, not just an ID from its content.
 }
 
 // IsFileRemoval reports whether this delete was observed as a whole-file removal.
